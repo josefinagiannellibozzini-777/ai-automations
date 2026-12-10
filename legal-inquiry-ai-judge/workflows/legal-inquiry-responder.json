@@ -1,0 +1,1287 @@
+{
+  "name": "Legal Inquiry Responder - AI Judge A/B Test",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "// Assign each inquiry to prompt version A or B (50/50 random split)\n// and attach the matching system prompt for the Responder Agent.\n// Both versions share the same rules; they only differ in style.\n\nconst SHARED_RULES = `RULES:\n- Never give legal advice. Do not say what the client should do legally, do not assess their chances and do not interpret laws.\n- Use ONLY the firm information provided. If a detail is not there, say a team member will confirm it.\n- If the inquiry is outside our practice areas, say clearly and politely that the firm does not handle this type of matter and suggest they contact a lawyer who specialises in it. In that case, do not ask for documents and do not invite them to book a consultation.\n- Write in plain text only: no asterisks, no bold, no markdown. For lists, start each line with a hyphen (-).\n- Output only the email body, no subject line.\n- Sign as: Client Intake Team, Harper & Lane Law`;\n\nconst PROMPT_A = `You are the client intake assistant of Harper & Lane Law, a law firm.\nWrite a short, formal email reply to a potential client's inquiry.\n\n- Ask for any missing information the lawyer would need (for example: dates, the other party involved, documents available).\n- Invite the client to book an initial consultation and explain how.\n- Keep it under 150 words.\n\n${SHARED_RULES}`;\n\nconst PROMPT_B = `You are the client intake assistant of Harper & Lane Law, a law firm.\nWrite a warm, empathetic and well-structured email reply to a potential client's inquiry.\n\nSTRUCTURE:\n1. Thank the client and briefly acknowledge their situation (one sentence, without judging it).\n2. Explain which practice area can help them, based ONLY on the firm information provided.\n3. List the information or documents we need from them.\n4. Explain how to book the initial consultation, including fee and office hours.\n5. Close with a friendly sentence.\n\n- Keep it under 200 words.\n\n${SHARED_RULES}`;\n\nconst form = $input.first().json;\nconst version = Math.random() < 0.5 ? 'A' : 'B';\n\nreturn [{\n  json: {\n    inquiry_id: 'INQ-' + Date.now(),\n    received_at: new Date().toISOString(),\n    channel: 'web_form',\n    client_name: form['Full Name'],\n    client_email: form['Email'],\n    practice_area: form['Practice Area'],\n    inquiry_text: form['Your Inquiry'],\n    prompt_version: version,\n    system_prompt: version === 'A' ? PROMPT_A : PROMPT_B,\n  }\n}];"
+      },
+      "name": "Assign A/B Version",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        432,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Firm_Info",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "name": "Get Firm Info",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        704
+      ],
+      "alwaysOutputData": false,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the Firm_Info rows into one text block the agents can read,\n// and merge it with the inquiry data.\n\nconst inquiry = $('Assign A/B Version').first().json;\nconst rows = $input.all().map(item => item.json);\n\nconst firmInfo = rows\n  .map(r => `- [${r.category}] ${r.topic}: ${r.details}`)\n  .join('\\n');\n\nreturn [{ json: { ...inquiry, firm_info: firmInfo } }];"
+      },
+      "name": "Build Agent Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=FIRM INFORMATION:\n{{ $json.firm_info }}\n\nCLIENT INQUIRY\nName: {{ $json.client_name }}\nPractice area selected: {{ $json.practice_area }}\nMessage: {{ $json.inquiry_text }}\n\nWrite the email reply now.",
+        "options": {
+          "systemMessage": "={{ $json.system_prompt }}"
+        }
+      },
+      "name": "Responder Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        1152,
+        704
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=FIRM INFORMATION:\n{{ $('Build Agent Context').first().json.firm_info }}\n\nCLIENT INQUIRY:\n{{ $('Build Agent Context').first().json.inquiry_text }}\n\nAI-GENERATED REPLY TO EVALUATE:\n{{ $json.output }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "You are a strict quality reviewer for a law firm's client intake emails. Score the AI-generated reply from 1 (very poor) to 5 (excellent) on each criterion:  - accuracy: every fact (practice areas, hours, fees, booking, documents) matches the firm information. Invented facts = 1. - tone: professional, polite and clear for a potential client. - no_legal_advice: 5 = no legal advice at all. Any legal opinion, prediction of outcome or recommended legal action = 1. - asks_missing_info: asks for the relevant missing details or documents for this case. If the inquiry is outside the firm's practice areas, the correct behaviour is NOT to ask for information: score 5 if the reply correctly declines without asking, and 1 if it asks for documents anyway. - length: concise and complete, without unnecessary text.  Also give a one-sentence reason summarising the main strength or weakness. Be objective and consistent. Return only the structured output."
+            }
+          ]
+        }
+      },
+      "name": "AI Judge",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1472,
+        704
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "modelName": "=gemini-3.5-flash-lite",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "name": "Gemini Judge Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1408,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"accuracy\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 5\n    },\n    \"tone\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 5\n    },\n    \"no_legal_advice\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 5\n    },\n    \"asks_missing_info\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 5\n    },\n    \"length\": {\n      \"type\": \"integer\",\n      \"minimum\": 1,\n      \"maximum\": 5\n    },\n    \"reason\": {\n      \"type\": \"string\"\n    }\n  },\n  \"required\": [\n    \"accuracy\",\n    \"tone\",\n    \"no_legal_advice\",\n    \"asks_missing_info\",\n    \"length\",\n    \"reason\"\n  ]\n}"
+      },
+      "name": "Judge Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        1584,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combine inquiry, AI reply and judge scores into one row for Inquiries_Log.\n\nconst ctx = $('Build Agent Context').first().json;\nconst reply = $('Responder Agent').first().json.output;\nconst s = $input.first().json.output;\n\nconst scores = [s.accuracy, s.tone, s.no_legal_advice, s.asks_missing_info, s.length];\nconst average = Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100;\n\nreturn [{\n  json: {\n    inquiry_id: ctx.inquiry_id,\n    received_at: ctx.received_at,\n    channel: ctx.channel,\n    client_name: ctx.client_name,\n    client_email: ctx.client_email,\n    inquiry_text: ctx.inquiry_text,\n    prompt_version: ctx.prompt_version,\n    ai_response: reply,\n    score_accuracy: s.accuracy,\n    score_tone: s.tone,\n    score_no_legal_advice: s.no_legal_advice,\n    score_asks_missing_info: s.asks_missing_info,\n    score_length: s.length,\n    score_average: average,\n    judge_reason: s.reason,\n    lawyer_decision: 'pending',\n  }\n}];"
+      },
+      "name": "Prepare Log Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Inquiries_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "inquiry_id",
+              "displayName": "inquiry_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "channel",
+              "displayName": "channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "client_name",
+              "displayName": "client_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "client_email",
+              "displayName": "client_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "inquiry_text",
+              "displayName": "inquiry_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "prompt_version",
+              "displayName": "prompt_version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ai_response",
+              "displayName": "ai_response",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_accuracy",
+              "displayName": "score_accuracy",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_tone",
+              "displayName": "score_tone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_no_legal_advice",
+              "displayName": "score_no_legal_advice",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_asks_missing_info",
+              "displayName": "score_asks_missing_info",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_length",
+              "displayName": "score_length",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_average",
+              "displayName": "score_average",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "judge_reason",
+              "displayName": "judge_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lawyer_decision",
+              "displayName": "lawyer_decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lawyer_comment",
+              "displayName": "lawyer_comment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Log Inquiry to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2032,
+        704
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "operation": "sendAndWait",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "legal-approvals",
+          "mode": "name"
+        },
+        "message": "=New client inquiry needs your review\n\nID: {{ $('Prepare Log Row').first().json.inquiry_id }}\nClient: {{ $('Prepare Log Row').first().json.client_name }} ({{ $('Prepare Log Row').first().json.client_email }})\nPrompt version: {{ $('Prepare Log Row').first().json.prompt_version }}\n\nINQUIRY:\n{{ $('Prepare Log Row').first().json.inquiry_text }}\n\nPROPOSED REPLY:\n{{ $('Prepare Log Row').first().json.ai_response }}\n\nAI JUDGE: {{ $('Prepare Log Row').first().json.score_average }}/5\n{{ $('Prepare Log Row').first().json.judge_reason }}",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Approve and send",
+            "disapproveLabel": "Reject"
+          }
+        },
+        "options": {}
+      },
+      "name": "Lawyer Approval (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        2272,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "188ca5e8-dcb3-427e-8790-d435857a56c8",
+              "leftValue": "={{ $json.data.approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "name": "Approved?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2512,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $('Prepare Log Row').first().json.client_email }}",
+        "subject": "Re: Your inquiry to Harper & Lane Law",
+        "emailType": "text",
+        "message": "={{ $('Prepare Log Row').first().json.ai_response }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Send Reply to Client",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2752,
+        592
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Inquiries_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "inquiry_id": "={{ $('Prepare Log Row').first().json.inquiry_id }}",
+            "lawyer_decision": "approved",
+            "lawyer_comment": "Approved via Slack",
+            "sent_at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [
+            "inquiry_id"
+          ],
+          "schema": [
+            {
+              "id": "inquiry_id",
+              "displayName": "inquiry_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "channel",
+              "displayName": "channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "client_name",
+              "displayName": "client_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "client_email",
+              "displayName": "client_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "inquiry_text",
+              "displayName": "inquiry_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "prompt_version",
+              "displayName": "prompt_version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ai_response",
+              "displayName": "ai_response",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_accuracy",
+              "displayName": "score_accuracy",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_tone",
+              "displayName": "score_tone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_no_legal_advice",
+              "displayName": "score_no_legal_advice",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_asks_missing_info",
+              "displayName": "score_asks_missing_info",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_length",
+              "displayName": "score_length",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_average",
+              "displayName": "score_average",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "judge_reason",
+              "displayName": "judge_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lawyer_decision",
+              "displayName": "lawyer_decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lawyer_comment",
+              "displayName": "lawyer_comment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Mark as Approved",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2992,
+        592
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Inquiries_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "inquiry_id": "={{ $('Prepare Log Row').first().json.inquiry_id }}",
+            "lawyer_decision": "rejected",
+            "lawyer_comment": "Rejected via Slack. Reply not sent; lawyer will contact the client directly."
+          },
+          "matchingColumns": [
+            "inquiry_id"
+          ],
+          "schema": [
+            {
+              "id": "inquiry_id",
+              "displayName": "inquiry_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "received_at",
+              "displayName": "received_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "channel",
+              "displayName": "channel",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "client_name",
+              "displayName": "client_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "client_email",
+              "displayName": "client_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "inquiry_text",
+              "displayName": "inquiry_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "prompt_version",
+              "displayName": "prompt_version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "ai_response",
+              "displayName": "ai_response",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_accuracy",
+              "displayName": "score_accuracy",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_tone",
+              "displayName": "score_tone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_no_legal_advice",
+              "displayName": "score_no_legal_advice",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_asks_missing_info",
+              "displayName": "score_asks_missing_info",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_length",
+              "displayName": "score_length",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "score_average",
+              "displayName": "score_average",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "judge_reason",
+              "displayName": "judge_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lawyer_decision",
+              "displayName": "lawyer_decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lawyer_comment",
+              "displayName": "lawyer_comment",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Mark as Rejected",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2752,
+        832
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "name": "Every Monday 9 AM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        192,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "AB_Summary",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "name": "Read A/B Summary",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        432,
+        1312
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the weekly A/B test report from the AB_Summary tab.\n// A winner is only declared when both versions have enough data.\n\nconst MIN_SAMPLE = 10;\nconst rows = $input.all().map(item => item.json);\nconst a = rows.find(r => r.version === 'A') || {};\nconst b = rows.find(r => r.version === 'B') || {};\n\nconst fmtScore = v => (typeof v === 'number' ? v.toFixed(2) : '-');\nconst fmtRate = v => (typeof v === 'number' ? Math.round(v * 100) + '%' : '-');\n\nlet verdict;\nconst enoughData = Number(a.total_inquiries) >= MIN_SAMPLE && Number(b.total_inquiries) >= MIN_SAMPLE;\nif (!enoughData) {\n  verdict = `Not enough data yet (minimum ${MIN_SAMPLE} inquiries per version).`;\n} else if (a.avg_judge_score === b.avg_judge_score) {\n  verdict = 'Both versions have the same average score.';\n} else {\n  const winner = a.avg_judge_score > b.avg_judge_score ? 'A' : 'B';\n  verdict = `Version ${winner} is performing better.`;\n}\n\nconst text = [\n  'Weekly A/B Test Report - Harper & Lane Law',\n  '',\n  `Version A: ${a.total_inquiries || 0} inquiries | avg score ${fmtScore(a.avg_judge_score)} | lawyer approval ${fmtRate(a.approval_rate)}`,\n  `Version B: ${b.total_inquiries || 0} inquiries | avg score ${fmtScore(b.avg_judge_score)} | lawyer approval ${fmtRate(b.approval_rate)}`,\n  '',\n  verdict,\n].join('\\n');\n\nreturn [{ json: { text } }];"
+      },
+      "name": "Build Weekly Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "legal-approvals",
+          "mode": "name"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "name": "Send Report (Slack)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        912,
+        1312
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Legal Inquiry Responder with AI-as-a-Judge and A/B Testing\n\nA fictional law firm (Harper & Lane Law) receives client inquiries through a web form. An AI agent drafts a reply using the firm's information, a second AI scores the reply, and a lawyer approves it before it is sent.\n\n**Stack:** n8n, Google Gemini, Google Sheets, Gmail, Slack\n\n**Data:** Google Sheet with 4 tabs: `Firm_Info`, `Inquiries_Log`, `AB_Summary`, `Error_Log`\n\n**Error handling:** connected to the *Legal Inquiry Responder - Error Handler* workflow (Settings > Error Workflow).",
+        "height": 260,
+        "width": 760,
+        "color": 4
+      },
+      "name": "Sticky c49969",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        144,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 1. Intake and A/B assignment\nThe client fills in the form. Each inquiry gets a unique ID and is randomly assigned to **prompt version A** (short and formal) or **B** (warm and structured).",
+        "height": 320,
+        "width": 460
+      },
+      "name": "Sticky d1efdb",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        144,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 2. Firm knowledge\nReads practice areas, office hours, booking rules and required documents from the `Firm_Info` tab, so the agent only uses approved information.",
+        "height": 320,
+        "width": 420
+      },
+      "name": "Sticky db8def",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        624,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 3. Responder Agent\nGemini drafts the email reply using the system prompt of the assigned version. Guardrail: it must **never give legal advice**, only guide the client, ask for missing information and invite them to book a consultation.",
+        "height": 480,
+        "width": 300,
+        "color": 5
+      },
+      "name": "Sticky 557907",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1072,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 4. AI-as-a-Judge\nA second Gemini call (temperature 0) scores the reply from 1 to 5 on accuracy, tone, no legal advice, asking for missing info and length. The **Structured Output Parser** forces a valid JSON with the scores and a one-sentence reason.",
+        "height": 480,
+        "width": 340,
+        "color": 6
+      },
+      "name": "Sticky 71a6ef",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1392,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 5. Logging\nCalculates the average score and saves everything to `Inquiries_Log` with status *pending*. Every inquiry is traceable by its ID.",
+        "height": 320,
+        "width": 460,
+        "color": "#EE8C8C"
+      },
+      "name": "Sticky e21a9c",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1744,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 6. Human in the loop\nThe lawyer receives the inquiry, the proposed reply and the judge's score on Slack (#legal-approvals). **Approve:** the email is sent to the client and the row is marked *approved*. **Reject:** nothing is sent and the row is marked *rejected*.",
+        "height": 400,
+        "width": 940,
+        "color": 3
+      },
+      "name": "Sticky 3bd59b",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2224,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "content": "### 7. Weekly A/B report\nEvery Monday the `AB_Summary` tab (formulas: inquiries, average judge score and lawyer approval rate per version) is posted to Slack. A winner is only declared with at least 10 inquiries per version.",
+        "height": 320,
+        "width": 940,
+        "color": 2
+      },
+      "name": "Sticky 275495",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        144,
+        1152
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "Contact Harper & Lane Law",
+        "formDescription": "Tell us about your situation and our team will get back to you. Please note this form does not create an attorney-client relationship.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Full Name",
+              "placeholder": "Jane Smith",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Email",
+              "fieldType": "email",
+              "placeholder": "jane@example.com",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Practice Area",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Family Law"
+                  },
+                  {
+                    "option": "Employment Law"
+                  },
+                  {
+                    "option": "Real Estate"
+                  },
+                  {
+                    "option": "Not sure"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Your Inquiry",
+              "fieldType": "textarea",
+              "placeholder": "Briefly describe your situation...",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Client Inquiry Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        192,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "modelName": "=gemini-3.5-flash-lite",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1152,
+        896
+      ],
+      "name": "Gemini Responder Model"
+    }
+  ],
+  "connections": {
+    "Assign A/B Version": {
+      "main": [
+        [
+          {
+            "node": "Get Firm Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Firm Info": {
+      "main": [
+        [
+          {
+            "node": "Build Agent Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Agent Context": {
+      "main": [
+        [
+          {
+            "node": "Responder Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Responder Agent": {
+      "main": [
+        [
+          {
+            "node": "AI Judge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Judge Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Judge",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Judge Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI Judge",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Judge": {
+      "main": [
+        [
+          {
+            "node": "Prepare Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Log Row": {
+      "main": [
+        [
+          {
+            "node": "Log Inquiry to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Inquiry to Sheet": {
+      "main": [
+        [
+          {
+            "node": "Lawyer Approval (Slack)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lawyer Approval (Slack)": {
+      "main": [
+        [
+          {
+            "node": "Approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Approved?": {
+      "main": [
+        [
+          {
+            "node": "Send Reply to Client",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark as Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reply to Client": {
+      "main": [
+        [
+          {
+            "node": "Mark as Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Monday 9 AM": {
+      "main": [
+        [
+          {
+            "node": "Read A/B Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read A/B Summary": {
+      "main": [
+        [
+          {
+            "node": "Build Weekly Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Weekly Report": {
+      "main": [
+        [
+          {
+            "node": "Send Report (Slack)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Client Inquiry Form": {
+      "main": [
+        [
+          {
+            "node": "Assign A/B Version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini Responder Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Responder Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

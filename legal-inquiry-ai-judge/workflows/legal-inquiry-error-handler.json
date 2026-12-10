@@ -1,0 +1,190 @@
+{
+  "name": "Legal Inquiry Responder - Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        48,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract the useful details from the failed execution.\n\nconst e = $input.first().json;\n\nreturn [{\n  json: {\n    timestamp: new Date().toISOString(),\n    workflow_name: e.workflow?.name || 'unknown',\n    node_name: e.execution?.lastNodeExecuted || e.trigger?.error?.node?.name || 'unknown',\n    error_message: e.execution?.error?.message || e.trigger?.error?.message || 'No error message',\n    execution_id: e.execution?.id || '-',\n    execution_url: e.execution?.url || '-',\n  }\n}];"
+      },
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Error_Log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "workflow_name",
+              "displayName": "workflow_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "node_name",
+              "displayName": "node_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_url",
+              "displayName": "execution_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Log to Error_Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        528,
+        336
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "automation-alerts",
+          "mode": "name"
+        },
+        "text": "=ALERT: workflow error\n\nWorkflow: {{ $('Format Error').first().json.workflow_name }}\nNode: {{ $('Format Error').first().json.node_name }}\nError: {{ $('Format Error').first().json.error_message }}\n\nExecution: {{ $('Format Error').first().json.execution_url }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "name": "Alert on Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        768,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Error Handler\n\nRuns automatically when the main workflow fails, so nothing fails silently.\n\n1. **Error Trigger** receives the failed execution.\n2. **Format Error** extracts workflow, node, message and execution link.\n3. The error is saved to the `Error_Log` tab for traceability.\n4. An alert is posted to Slack (#automation-alerts) with a link to the failed execution.\n\nThe main workflow also retries Gemini, Google Sheets and Gmail calls up to 3 times before failing.",
+        "height": 520,
+        "width": 920,
+        "color": 3
+      },
+      "name": "Sticky 8b657e",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [
+          {
+            "node": "Log to Error_Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Error_Log": {
+      "main": [
+        [
+          {
+            "node": "Alert on Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
