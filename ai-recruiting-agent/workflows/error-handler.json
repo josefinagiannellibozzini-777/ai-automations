@@ -1,0 +1,222 @@
+{
+  "name": "AI Recruiting Agent - Error Handler",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Error Handler\nIf the recruiting agent fails, the error is saved in Airtable and the team gets a Slack alert. If Airtable is the problem, the alert is still sent.\n\n**Setup:** edit the **Config** node.",
+        "height": 460,
+        "width": 880,
+        "color": 3
+      },
+      "name": "Note 1",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        48,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "96851168-6233-486e-9ed9-525256104078",
+              "name": "airtable_base_id",
+              "value": "YOUR_AIRTABLE_BASE_ID",
+              "type": "string"
+            },
+            {
+              "id": "8bebb383-2440-4017-8521-f6db33161bb4",
+              "name": "slack_channel",
+              "value": "#recruiting-demo",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        256,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "airtableOAuth2Api",
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Config').first().json.airtable_base_id }}"
+        },
+        "table": {
+          "__rl": true,
+          "mode": "id",
+          "value": "ErrorLog"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Workflow": "={{ $('Error Trigger').first().json.workflow?.name ?? 'Unknown workflow' }}",
+            "Node": "={{ $('Error Trigger').first().json.execution?.lastNodeExecuted ?? 'Trigger' }}",
+            "Error": "={{ $('Error Trigger').first().json.execution?.error?.message ?? $('Error Trigger').first().json.trigger?.error?.message ?? 'No details' }}",
+            "Execution URL": "={{ $('Error Trigger').first().json.execution?.url ?? 'not available' }}",
+            "Date": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "schema": [
+            {
+              "id": "Workflow",
+              "displayName": "Workflow",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Node",
+              "displayName": "Node",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Error",
+              "displayName": "Error",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Execution URL",
+              "displayName": "Execution URL",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ]
+        },
+        "options": {
+          "typecast": true
+        }
+      },
+      "name": "Save Error",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        480,
+        288
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "={{ $('Config').first().json.slack_channel }}"
+        },
+        "text": "=:x: *Automation error*\n*Workflow:* {{ $('Error Trigger').first().json.workflow?.name ?? 'Unknown workflow' }}\n*Node:* {{ $('Error Trigger').first().json.execution?.lastNodeExecuted ?? 'Trigger' }}\n*Error:* {{ $('Error Trigger').first().json.execution?.error?.message ?? $('Error Trigger').first().json.trigger?.error?.message ?? 'No details' }}\n*Execution:* {{ $('Error Trigger').first().json.execution?.url ?? 'not available' }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "name": "Alert: Error",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        704,
+        288
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Save Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Error": {
+      "main": [
+        [
+          {
+            "node": "Alert: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
