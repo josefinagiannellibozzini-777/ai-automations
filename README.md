@@ -1,3 +1,4 @@
+🇪🇸 [Leer en español](README.es.md)
 # 🤖 AI Automation Portfolio
 
 Hi! I'm **Josefina Giannelli Bozzini**, an AI Automation Specialist based in Argentina.
